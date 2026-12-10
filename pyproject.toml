@@ -3,3 +3,10 @@ name = "threatcontext-ioc-agent"
 version = "0.1.0"
 requires-python = ">=3.12,<3.15"
 dependencies = ["mistralai-agents[bashkit,cloud]==1.2.1"]
+
+[dependency-groups]
+dev = ["pytest>=8.3", "pytest-asyncio>=0.24"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+pythonpath = ["."]
