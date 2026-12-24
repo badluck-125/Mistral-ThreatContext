@@ -2,9 +2,16 @@
 
 ThreatContext IoC analyst agent, built with the [Mistral Agents SDK](https://docs.mistral.ai/studio/agents/overview).
 
-The agent receives one message per run: the ThreatContext application tier's RAG prompt, a JSON
-object with `request_type`, `exploit_type`, `exploit_content` and optionally `point_of_interest`
-and `sample`. It reasons over the exploit code (which it never executes) and the normal-behaviour
+The agent analyzes one request per run. Two request shapes are accepted:
+
+- **Identifier request** (preferred): the application tier sends only `request_type`, `cve_id`,
+  `exploit_id` and `platform`. The agent fetches the exploit and chooses the pertinent log
+  samples itself, through **read-only tools** that query the ThreatContext database tier
+  (`tab_cve`, `tab_exploit`, `tab_sample`).
+- **Full request** (legacy): the complete RAG prompt with `exploit_type`, `exploit_content`
+  and optionally `point_of_interest` and `sample` inline; the tools are not needed.
+
+Either way it reasons over the exploit code (which it never executes) and the normal-behaviour
 log samples, and answers with exactly:
 
 ```json
@@ -13,32 +20,78 @@ log samples, and answers with exactly:
 
 `ioc_type` is constrained to the 18 STIX 2.1 cyber-observable types listed in
 [`threatcontext/instructions.md`](threatcontext/instructions.md): the answer is validated against
-that schema before it reaches the caller. The agent's system prompt is the ThreatContext model
-file, kept verbatim in `threatcontext/instructions.md`.
+that schema before it reaches the caller.
 
 ## Project layout
 
 | Path | Role |
 | --- | --- |
-| `main.py` | The `agent` (model `magistral-medium-latest`, structured output) and a CLI runner |
-| `threatcontext/instructions.md` | The ThreatContext model file, used verbatim as the system prompt |
+| `main.py` | The `agent` (model `magistral-medium-latest`, DB tools, structured output) and a CLI runner |
+| `threatcontext/instructions.md` | The ThreatContext system prompt, including the tool workflow |
 | `threatcontext/models.py` | `IoCReport`/`IoC` Pydantic models enforcing the answer contract |
-| `examples/app_tier_call.py` | How the application tier calls the deployed agent |
-| `tests/test_agent.py` | Offline tests (scripted model, no API key, no cost) |
+| `threatcontext/db.py` | Read-only tools over the ThreatContext database (psycopg) |
+| `service.py` | HTTP service (`POST /analyze`, `GET /health`) for the application tier |
+| `examples/app_tier_call.py` | How the application tier calls the agent service |
+| `tests/` | Offline tests (scripted model, fake database, no API key, no cost) |
 | `evaluation/test_cases.json` | 20 evaluation cases, 10 of them traps |
 | `scripts/run_eval.py` | Live evaluation runner and its pass/fail verdict |
+
+## Dependencies: refresh uv.lock once
+
+`pyproject.toml` gained `psycopg[binary]` (database tools), `fastapi` and `uvicorn`
+(the HTTP service). After pulling, regenerate the lock file before anything frozen runs
+(`uv sync --frozen`, the Docker build):
+
+```bash
+uv lock
+```
 
 ## Local use
 
 ```bash
 uv sync
-uv run pytest                                   # offline tests, no API key needed
-uv run --env-file .env python main.py prompt.json   # one RAG prompt, JSON on stdout
-uv run --env-file .env agents chat              # chat with the agent
+uv run pytest                                        # offline tests, no API key, no database needed
+uv run --env-file .env python main.py prompt.json    # one request, JSON on stdout
+uv run --env-file .env agents chat                   # chat with the agent
 ```
 
 Set `MISTRAL_API_KEY` in `.env` (never commit it). A model call also needs API pay-as-you-go
-active on the workspace.
+active on the workspace. The database tools additionally need the variables of the section below
+(or `THREATCONTEXT_DB_DSN`).
+
+## Run it inside the ThreatContext stack
+
+The identifier request shape needs the agent where the database tier is reachable: run it as the
+`agent_tier` service below, and have the application tier POST to `http://agent_tier:8091/analyze`.
+
+Add to the ThreatContext `docker-compose.yaml`:
+
+```yaml
+  agent_tier:
+    container_name: ThreatContext-agent
+    build:
+      context: ../Mistral-ThreatContext
+    command: ["uvicorn", "service:app", "--host", "0.0.0.0", "--port", "8091"]
+    environment:
+      MISTRAL_API_KEY: ${MISTRAL_API_KEY}
+      POSTGRES_HOST: database_tier
+      POSTGRES_PORT: "5432"
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    ports:
+      - "8091:8091"
+    networks:
+      - threatcontextLan
+```
+
+Database connection settings (same names as the ThreatContext stack): `POSTGRES_HOST`
+(default `database_tier`), `POSTGRES_PORT` (default 5432), `POSTGRES_DB`, `POSTGRES_USER`,
+`POSTGRES_PASSWORD`; or a full libpq DSN in `THREATCONTEXT_DB_DSN`.
+
+Build the image only after `uv lock` was regenerated: the Dockerfile installs with
+`uv sync --frozen`. An agent turn with tool calls can take a while: give the calling side a
+generous timeout (the example uses 120 s).
 
 ## Deploy to Mistral Cloud (managed)
 
@@ -54,24 +107,26 @@ uv run --env-file .env agents deploy
 The managed worker authenticates as the deployment's service account: no API key is bound as a
 secret. The deployment requires pay-as-you-go (or Enterprise) on the organization.
 
+**Caveat:** the managed worker cannot reach your local database tier, so the database tools only
+work where the agent runs inside your stack (the `agent_tier` service above). A deployed agent
+serves full inline requests only.
+
 ## Call it from the application tier
 
-The old transport, `POST https://api.mistral.ai/v1/agents/completions`, is the deprecated hosted
-Agents API and cannot reach an SDK-deployed agent. The RAG prompt itself is unchanged; only the
-call differs. See [`examples/app_tier_call.py`](examples/app_tier_call.py):
+POST the request JSON to the agent service and read the `IoCReport` JSON back; see
+[`examples/app_tier_call.py`](examples/app_tier_call.py):
 
 ```python
-agent = agents.Agent.load_from(agent_name="threatcontext-ioc-agent")
-state = await agent.run(json.dumps(rag_prompt), output_type=IoCReport)
+request = {"request_type": "ioc_guess", "cve_id": "CVE-2024-1234", "exploit_id": 4, "platform": "windows"}
+report = analyze(request)   # -> {"ioc_found": [...]}
 ```
 
-`state.output` is an `IoCReport` (Pydantic model), or `agents.InvalidOutput` if the answer ever
-fell outside the contract.
+A schema violation or an incomplete turn maps to HTTP 502 with the reason in the body.
 
 ## Interacting through Vibe
 
 Once the agent is deployed, any Vibe session that has your `MISTRAL_API_KEY` can reach it by
-name — ask Vibe for example to *"send this RAG prompt to threatcontext-ioc-agent and show the
+name: ask Vibe for example to *"send this RAG prompt to threatcontext-ioc-agent and show the
 IoCs"*, and it runs `examples/app_tier_call.py`-style code for you. Other ways in:
 
 - `uv run --env-file .env agents chat threatcontext-ioc-agent`: a terminal chat whose sessions
@@ -83,8 +138,8 @@ IoCs"*, and it runs `examples/app_tier_call.py`-style code for you. Other ways i
 
 `evaluation/test_cases.json` holds 20 cases built from the model file's worked example and the
 riskiest failures (samples reported as IoCs, invented indicators, wrong `ioc_type`, unknown
-`request_type`). Objectives: 100% schema conformance, average F1 at least 0.8, every trap case at
-least 0.7. Run it against the live model or the deployed agent:
+`request_type`). Objectives: 100% schema conformance, average F1 at least 0.8, every trap case
+at least 0.7. Run it against the live model or the deployed agent:
 
 ```bash
 uv run --env-file .env python scripts/run_eval.py            # local agent
