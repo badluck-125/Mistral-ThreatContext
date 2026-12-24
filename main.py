@@ -4,14 +4,18 @@ from pathlib import Path
 
 from mistralai import agents
 
+from threatcontext.db import get_cve, get_exploit, get_sample, list_platforms, list_samples
 from threatcontext.models import IoCReport
 
 INSTRUCTIONS_PATH = Path(__file__).parent / "threatcontext" / "instructions.md"
+
+DB_TOOLS = [get_cve, get_exploit, list_platforms, list_samples, get_sample]
 
 agent = agents.Agent(
     model="magistral-medium-latest",
     name="threatcontext-ioc-agent",
     instructions=INSTRUCTIONS_PATH.read_text(encoding="utf-8"),
+    tools=DB_TOOLS,
     output_type=IoCReport,
 )
 
