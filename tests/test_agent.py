@@ -1,0 +1,83 @@
+import pytest
+from mistralai import agents
+
+from main import INSTRUCTIONS_PATH, agent
+from threatcontext.models import IoC, IoCReport
+
+
+@pytest.fixture(autouse=True)
+def no_api_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("MISTRAL_API_KEY", raising=False)
+    monkeypatch.delenv("MISTRAL_CLIENT_API_KEY", raising=False)
+
+
+async def test_valid_reply_parses_into_ioc_report() -> None:
+    model = agents.testing.ScriptedModel(
+        [
+            agents.testing.reply(
+                '{"ioc_found": [{"ioc_type": "ipv4-addr", "ioc_content": "51.75.31.248"},'
+                ' {"ioc_type": "url", "ioc_content": "https://51.75.31.248/agentZxdF8"}]}'
+            )
+        ]
+    )
+
+    state = await agent.override(model=model).run('{"request_type": "ioc_guess"}')
+
+    assert isinstance(state, agents.Completed), state
+    assert state.output == IoCReport(
+        ioc_found=[
+            IoC(ioc_type="ipv4-addr", ioc_content="51.75.31.248"),
+            IoC(ioc_type="url", ioc_content="https://51.75.31.248/agentZxdF8"),
+        ]
+    )
+    assert state.tool_calls == ()
+    model.assert_consumed()
+
+
+async def test_empty_ioc_found_parses() -> None:
+    model = agents.testing.ScriptedModel([agents.testing.reply('{"ioc_found": []}')])
+
+    state = await agent.override(model=model).run('{"request_type": "ioc_guess"}')
+
+    assert isinstance(state, agents.Completed), state
+    assert state.output == IoCReport(ioc_found=[])
+    model.assert_consumed()
+
+
+async def test_unknown_ioc_type_is_rejected() -> None:
+    model = agents.testing.ScriptedModel(
+        [agents.testing.reply('{"ioc_found": [{"ioc_type": "banana", "ioc_content": "x"}]}')]
+    )
+
+    state = await agent.override(model=model).run('{"request_type": "ioc_guess"}')
+
+    assert isinstance(state, agents.Completed), state
+    assert isinstance(state.output, agents.InvalidOutput)
+    model.assert_consumed()
+
+
+async def test_every_stix_type_in_instructions_is_accepted() -> None:
+    valid_types = list(IoC.model_fields["ioc_type"].annotation.__args__)
+    for ioc_type in valid_types:
+        model = agents.testing.ScriptedModel(
+            [agents.testing.reply(f'{{"ioc_found": [{{"ioc_type": "{ioc_type}", "ioc_content": "x"}}]}}')]
+        )
+        state = await agent.override(model=model).run('{"request_type": "ioc_guess"}')
+        assert isinstance(state, agents.Completed), state
+        assert isinstance(state.output, IoCReport), (ioc_type, state.output)
+        model.assert_consumed()
+
+
+def test_instructions_carry_the_threatcontext_contract() -> None:
+    instructions = INSTRUCTIONS_PATH.read_text(encoding="utf-8")
+    assert "ioc_guess" in instructions
+    assert "Never execute the exploit content code" in instructions
+    assert "a sample never displays the use of" in instructions
+    assert '"ioc_found"' in instructions
+    for ioc_type in IoC.model_fields["ioc_type"].annotation.__args__:
+        assert ioc_type in instructions
+
+
+def test_agent_configuration() -> None:
+    assert agent.model == "magistral-medium-latest"
+    assert agent.name == "threatcontext-ioc-agent"

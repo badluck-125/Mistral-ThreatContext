@@ -1,0 +1,38 @@
+import asyncio
+import sys
+from pathlib import Path
+
+from mistralai import agents
+
+from threatcontext.models import IoCReport
+
+INSTRUCTIONS_PATH = Path(__file__).parent / "threatcontext" / "instructions.md"
+
+agent = agents.Agent(
+    model="magistral-medium-latest",
+    name="threatcontext-ioc-agent",
+    instructions=INSTRUCTIONS_PATH.read_text(encoding="utf-8"),
+    output_type=IoCReport,
+)
+
+
+async def main() -> None:
+    if len(sys.argv) > 1:
+        prompt = Path(sys.argv[1]).read_text(encoding="utf-8")
+    else:
+        prompt = sys.stdin.read()
+
+    state = await agent.run(prompt)
+    match state:
+        case agents.Completed(output=IoCReport() as report):
+            print(report.model_dump_json(indent=2))
+        case agents.Completed(output=agents.InvalidOutput() as invalid):
+            print(f"The answer did not match the IoC contract: {invalid.error}", file=sys.stderr)
+            raise SystemExit(2)
+        case _:
+            print(f"The turn ended without an answer: {state}", file=sys.stderr)
+            raise SystemExit(1)
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
