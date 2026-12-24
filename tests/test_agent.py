@@ -78,6 +78,20 @@ def test_instructions_carry_the_threatcontext_contract() -> None:
         assert ioc_type in instructions
 
 
+def test_instructions_carry_the_tool_workflow() -> None:
+    instructions = INSTRUCTIONS_PATH.read_text(encoding="utf-8")
+    for tool_name in ("get_cve", "get_exploit", "list_platforms", "list_samples", "get_sample"):
+        assert tool_name in instructions, tool_name
+    # The platform value is the entry point to the sample catalogue.
+    assert "platform" in instructions
+
+
 def test_agent_configuration() -> None:
     assert agent.model == "magistral-medium-latest"
     assert agent.name == "threatcontext-ioc-agent"
+
+
+def test_agent_has_database_tools() -> None:
+    tools_repr = " ".join(str(tool) for tool in agent.tools)
+    for name in ("get_cve", "get_exploit", "list_platforms", "list_samples", "get_sample"):
+        assert name in tools_repr, (name, tools_repr)
