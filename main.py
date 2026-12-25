@@ -1,4 +1,6 @@
 import asyncio
+import logging
+import os
 import sys
 from pathlib import Path
 
@@ -6,6 +8,7 @@ from mistralai import agents
 
 from threatcontext.db import get_cve, get_exploit, get_sample, list_platforms, list_samples
 from threatcontext.models import IoCReport
+from threatcontext.tracing import TurnTraceLog
 
 INSTRUCTIONS_PATH = Path(__file__).parent / "threatcontext" / "instructions.md"
 
@@ -16,11 +19,16 @@ agent = agents.Agent(
     name="threatcontext-ioc-agent",
     instructions=INSTRUCTIONS_PATH.read_text(encoding="utf-8"),
     tools=DB_TOOLS,
+    hooks=[TurnTraceLog()],
     output_type=IoCReport,
 )
 
 
 async def main() -> None:
+    logging.basicConfig(
+        level=os.environ.get("LOG_LEVEL", "INFO").upper(),
+        format="%(asctime)s %(levelname)-8s %(name)s | %(message)s",
+    )
     if len(sys.argv) > 1:
         prompt = Path(sys.argv[1]).read_text(encoding="utf-8")
     else:

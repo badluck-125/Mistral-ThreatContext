@@ -10,6 +10,10 @@ the agent's IoCReport back. Two request shapes are accepted:
 - Full request (legacy): the complete RAG prompt with exploit_type,
   exploit_content, point_of_interest and sample inline.
 
+Every turn is traced (threatcontext/tracing.py): model calls, tool calls,
+request and response, all to stdout, so `docker logs -f ThreatContext-agent`
+shows what the agent did. LOG_LEVEL sets the verbosity (default INFO).
+
 Run inside the ThreatContext Docker stack:
 
     uv run --env-file .env uvicorn service:app --host 0.0.0.0 --port 8091
@@ -17,6 +21,9 @@ Run inside the ThreatContext Docker stack:
 
 from __future__ import annotations
 
+import logging
+import os
+import time
 from typing import Any
 
 from fastapi import FastAPI, HTTPException
@@ -26,6 +33,12 @@ from mistralai import agents
 
 from main import agent
 from threatcontext.models import IoCReport
+
+logging.basicConfig(
+    level=os.environ.get("LOG_LEVEL", "INFO").upper(),
+    format="%(asctime)s %(levelname)-8s %(name)s | %(message)s",
+)
+log = logging.getLogger("threatcontext.service")
 
 
 class AnalyzeRequest(BaseModel):
@@ -41,7 +54,7 @@ class AnalyzeRequest(BaseModel):
     sample: list[Any] | None = None
 
 
-app = FastAPI(title="threatcontext-ioc-agent", version="0.2.0")
+app = FastAPI(title="threatcontext-ioc-agent", version="0.3.0")
 
 
 @app.get("/health")
@@ -53,14 +66,32 @@ def health() -> dict[str, Any]:
 @app.post("/analyze")
 async def analyze(request: AnalyzeRequest) -> dict[str, Any]:
     """Run one agent turn and answer the IoC report, or a mapped error."""
-    state = await agent.run(request.model_dump_json(exclude_none=True))
+    started = time.monotonic()
+    payload = request.model_dump_json(exclude_none=True)
+    log.info("REQUEST | %s", payload)
+    state = await agent.run(payload)
     match state:
         case agents.Completed(output=IoCReport() as report):
+            log.info(
+                "RESPONSE | 200 | %d ioc(s) | %.1fs",
+                len(report.ioc_found),
+                time.monotonic() - started,
+            )
             return report.model_dump()
         case agents.Completed(output=agents.InvalidOutput() as invalid):
+            log.warning(
+                "RESPONSE | 502 | contract violation | %.1fs | %s",
+                time.monotonic() - started,
+                invalid.error,
+            )
             raise HTTPException(
                 status_code=502,
                 detail=f"agent answered outside the IoC contract: {invalid.error}",
             )
         case _:
+            log.warning(
+                "RESPONSE | 502 | turn did not complete | %.1fs | %s",
+                time.monotonic() - started,
+                state,
+            )
             raise HTTPException(status_code=502, detail=f"agent turn did not complete: {state}")

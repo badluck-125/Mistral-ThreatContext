@@ -26,10 +26,11 @@ that schema before it reaches the caller.
 
 | Path | Role |
 | --- | --- |
-| `main.py` | The `agent` (model `magistral-medium-latest`, DB tools, structured output) and a CLI runner |
+| `main.py` | The `agent` (model `magistral-medium-latest`, DB tools, trace hook, structured output) and a CLI runner |
 | `threatcontext/instructions.md` | The ThreatContext system prompt, including the tool workflow |
 | `threatcontext/models.py` | `IoCReport`/`IoC` Pydantic models enforcing the answer contract |
 | `threatcontext/db.py` | Read-only tools over the ThreatContext database (psycopg) |
+| `threatcontext/tracing.py` | `TurnTraceLog` hook: one log line per model call and tool call |
 | `service.py` | HTTP service (`POST /analyze`, `GET /health`) for the application tier |
 | `examples/app_tier_call.py` | How the application tier calls the agent service |
 | `tests/` | Offline tests (scripted model, fake database, no API key, no cost) |
@@ -79,6 +80,7 @@ Add to the ThreatContext `docker-compose.yaml`:
       POSTGRES_DB: ${POSTGRES_DB}
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      # LOG_LEVEL: "DEBUG"    # optional: adds the model's reasoning blocks
     ports:
       - "8091:8091"
     networks:
@@ -92,6 +94,34 @@ Database connection settings (same names as the ThreatContext stack): `POSTGRES_
 Build the image only after `uv lock` was regenerated: the Dockerfile installs with
 `uv sync --frozen`. An agent turn with tool calls can take a while: give the calling side a
 generous timeout (the example uses 120 s).
+
+## Logging: watch the tool and model calls
+
+Every turn is traced, whichever backend ran it: one log line per model call (reply text,
+requested tool calls, token usage), one per tool call (arguments, duration, result digest or
+error), one at each turn boundary (request, final answer), plus the service's REQUEST and
+RESPONSE lines. The trace is written to stdout with Python logging, so inside the ThreatContext
+stack it lands in the container log:
+
+```bash
+docker logs -f ThreatContext-agent
+```
+
+`LOG_LEVEL` (default INFO; DEBUG adds the model's reasoning blocks) sets the verbosity. The hook
+(`threatcontext/tracing.py`, attached in `main.py`) never changes the agent's behaviour: it
+only observes. Typical output of an identifier request:
+
+```text
+2026-12-25 19:40:12 INFO threatcontext.service | REQUEST | {"request_type":"ioc_guess","cve_id":"CVE-2024-1234","exploit_id":4,"platform":"windows"}
+2026-12-25 19:40:12 INFO threatcontext.tracing | TURN start | request={"request_type": "ioc_guess", ...}
+2026-12-25 19:40:16 INFO threatcontext.tracing | LLM reply | finish=tool_call | text='' | tool_calls=['get_exploit({"exploit_id": 4})'] | usage=...
+2026-12-25 19:40:16 INFO threatcontext.tracing | TOOL start | get_exploit({"exploit_id": 4})
+2026-12-25 19:40:16 INFO threatcontext.tracing | TOOL done | get_exploit | 0.015s | result={"exploit_id": 4, "exploit_type": "local", ...}
+2026-12-25 19:40:21 INFO threatcontext.tracing | LLM reply | finish=tool_call | text='' | tool_calls=['list_samples({"platform": "windows"})'] | usage=...
+2026-12-25 19:40:21 INFO threatcontext.tracing | TOOL done | list_samples | 0.012s | result={"platform": "windows", "samples": [...], ...}
+2026-12-25 19:40:52 INFO threatcontext.tracing | TURN done | finish=stop | answer={"ioc_found": [...]}
+2026-12-25 19:40:52 INFO threatcontext.service | RESPONSE | 200 | 4 ioc(s) | 40.1s
+```
 
 ## Deploy to Mistral Cloud (managed)
 
