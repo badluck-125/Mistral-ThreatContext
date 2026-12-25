@@ -1,7 +1,7 @@
 import pytest
 from mistralai import agents
 
-from main import INSTRUCTIONS_PATH, agent
+from main import DB_TOOLS, INSTRUCTIONS_PATH, agent
 from threatcontext.models import IoC, IoCReport
 
 
@@ -92,6 +92,13 @@ def test_agent_configuration() -> None:
 
 
 def test_agent_has_database_tools() -> None:
-    tools_repr = " ".join(str(tool) for tool in agent.tools)
+    # The Agent object does not expose its tools publicly, so verify the list
+    # that main.py passes to agents.Agent(tools=...): same source of truth,
+    # no dependency on SDK internals.
+    assert len(DB_TOOLS) == 5
+    tools_repr = " ".join(
+        " ".join(part for part in (getattr(tool, "__name__", None), str(tool)) if part)
+        for tool in DB_TOOLS
+    )
     for name in ("get_cve", "get_exploit", "list_platforms", "list_samples", "get_sample"):
         assert name in tools_repr, (name, tools_repr)

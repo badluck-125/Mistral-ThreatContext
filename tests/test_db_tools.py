@@ -50,7 +50,9 @@ class FakeCursor:
     def fetchone(self):
         if "substr" in self.query:
             start, count, sample_id = self.params
-            row = self.samples[sample_id]
+            row = self.samples.get(sample_id)
+            if row is None:
+                return None
             content = row["sample_content"]
             return {
                 "id": sample_id,
