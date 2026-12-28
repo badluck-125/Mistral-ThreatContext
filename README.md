@@ -26,7 +26,7 @@ that schema before it reaches the caller.
 
 | Path | Role |
 | --- | --- |
-| `main.py` | The `agent` (model `magistral-medium-latest`, DB tools, trace hook, structured output) and a CLI runner |
+| `main.py` | The `agent` (env-configurable model/provider, DB tools, trace hook, structured output) and a CLI runner |
 | `threatcontext/instructions.md` | The ThreatContext system prompt, including the tool workflow |
 | `threatcontext/models.py` | `IoCReport`/`IoC` Pydantic models enforcing the answer contract |
 | `threatcontext/db.py` | Read-only tools over the ThreatContext database (psycopg) |
@@ -60,6 +60,38 @@ Set `MISTRAL_API_KEY` in `.env` (never commit it). A model call also needs API p
 active on the workspace. The database tools additionally need the variables of the section below
 (or `THREATCONTEXT_DB_DSN`).
 
+## Model endpoint: Mistral cloud, or a self-hosted model
+
+The model calls are made by the SDK's built-in completion provider, not by this code: no URL
+lives in the repo. The agent (`main.py`) only names the provider and the model; the endpoint
+itself comes from the environment. Two variables select them:
+
+- `AGENT_MODEL` (default `magistral-medium-latest`)
+- `AGENT_PROVIDER` (default `mistral`; also `openai` or `anthropic`)
+
+Three configurations:
+
+1. **Mistral AI cloud (default).** `MISTRAL_API_KEY` only; the SDK calls
+   `https://api.mistral.ai`.
+2. **Another Mistral-compatible endpoint** (regional endpoint such as
+   `https://api.eu.mistral.ai`, a dedicated endpoint, a self-hosted Mistral platform):
+   keep `AGENT_PROVIDER=mistral` and set `MISTRAL_API_URL` to the API root (no `/v1`),
+   plus the matching `MISTRAL_API_KEY`.
+3. **Self-hosted Mistral model behind an OpenAI-compatible API** (vLLM, TGI, llama.cpp
+   server, Ollama's `/v1` endpoint): set `AGENT_PROVIDER=openai`, `AGENT_MODEL` to the
+   served model name, and the OpenAI client variables the provider reads:
+   `OPENAI_BASE_URL` (for example `http://llm_tier:8000/v1`) and `OPENAI_API_KEY`
+   (a placeholder value when the server has no auth).
+
+`GET /health` answers with the active `model` and `provider`, so a wrong endpoint fails
+fast and visibly.
+
+**Quality caveat for configuration 3:** the agent relies on tool calling and on the strict
+structured-output contract (`IoCReport`). A small local model (7-8B) often fails the schema
+(`InvalidOutput`, mapped to 502) or chooses poor samples; expect pertinence well below
+`magistral-medium-latest`. Test with a full inline request first, then through the pipeline,
+and check `docker logs` for the tool calls it makes.
+
 ## Run it inside the ThreatContext stack
 
 The identifier request shape needs the agent where the database tier is reachable: run it as the
@@ -80,7 +112,14 @@ Add to the ThreatContext `docker-compose.yaml`:
       POSTGRES_DB: ${POSTGRES_DB}
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
-      # LOG_LEVEL: "DEBUG"    # optional: adds the model's reasoning blocks
+      # LOG_LEVEL: "DEBUG"                      # adds the model's reasoning blocks
+      # --- self-hosted model (OpenAI-compatible API), alternative to MISTRAL_API_KEY:
+      # AGENT_PROVIDER: "openai"
+      # AGENT_MODEL: "mistral-7b-instruct"
+      # OPENAI_BASE_URL: "http://llm_tier:8000/v1"
+      # OPENAI_API_KEY: "local-no-auth"
+      # --- other Mistral-compatible endpoint (regional / dedicated / self-hosted platform):
+      # MISTRAL_API_URL: "https://api.eu.mistral.ai"
     ports:
       - "8091:8091"
     networks:

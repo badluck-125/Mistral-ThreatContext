@@ -14,6 +14,10 @@ Every turn is traced (threatcontext/tracing.py): model calls, tool calls,
 request and response, all to stdout, so `docker logs -f ThreatContext-agent`
 shows what the agent did. LOG_LEVEL sets the verbosity (default INFO).
 
+The model and its endpoint come from the environment (see main.py and the
+README's "Model endpoint" section): AGENT_MODEL, AGENT_PROVIDER, and the
+endpoint variables of the chosen provider.
+
 Run inside the ThreatContext Docker stack:
 
     uv run --env-file .env uvicorn service:app --host 0.0.0.0 --port 8091
@@ -31,7 +35,7 @@ from pydantic import BaseModel
 
 from mistralai import agents
 
-from main import agent
+from main import MODEL, PROVIDER, agent
 from threatcontext.models import IoCReport
 
 logging.basicConfig(
@@ -54,13 +58,13 @@ class AnalyzeRequest(BaseModel):
     sample: list[Any] | None = None
 
 
-app = FastAPI(title="threatcontext-ioc-agent", version="0.3.0")
+app = FastAPI(title="threatcontext-ioc-agent", version="0.4.0")
 
 
 @app.get("/health")
 def health() -> dict[str, Any]:
     """Liveness probe for the Docker stack."""
-    return {"status": "ok", "agent": agent.name, "model": agent.model}
+    return {"status": "ok", "agent": agent.name, "model": agent.model, "provider": PROVIDER}
 
 
 @app.post("/analyze")

@@ -1,6 +1,9 @@
+import importlib
+
 import pytest
 from mistralai import agents
 
+import main as main_module
 from main import DB_TOOLS, INSTRUCTIONS_PATH, agent
 from threatcontext.models import IoC, IoCReport
 
@@ -102,3 +105,27 @@ def test_agent_has_database_tools() -> None:
     )
     for name in ("get_cve", "get_exploit", "list_platforms", "list_samples", "get_sample"):
         assert name in tools_repr, (name, tools_repr)
+
+
+def test_model_and_provider_from_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AGENT_MODEL", "mistral-small-latest")
+    monkeypatch.setenv("AGENT_PROVIDER", "openai")
+    try:
+        reloaded = importlib.reload(main_module)
+        assert reloaded.MODEL == "mistral-small-latest"
+        assert reloaded.PROVIDER == "openai"
+        assert reloaded.agent.model == "mistral-small-latest"
+    finally:
+        monkeypatch.delenv("AGENT_MODEL", raising=False)
+        monkeypatch.delenv("AGENT_PROVIDER", raising=False)
+        importlib.reload(main_module)
+
+
+def test_invalid_provider_fails_fast(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AGENT_PROVIDER", "banana")
+    try:
+        with pytest.raises(SystemExit):
+            importlib.reload(main_module)
+    finally:
+        monkeypatch.delenv("AGENT_PROVIDER", raising=False)
+        importlib.reload(main_module)
