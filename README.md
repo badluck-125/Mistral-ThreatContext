@@ -56,37 +56,44 @@ uv run --env-file .env python main.py prompt.json    # one request, JSON on stdo
 uv run --env-file .env agents chat                   # chat with the agent
 ```
 
-Set `MISTRAL_API_KEY` in `.env` (never commit it). A model call also needs API pay-as-you-go
-active on the workspace. The database tools additionally need the variables of the section below
-(or `THREATCONTEXT_DB_DSN`).
+Set `MISTRAL_API_KEY` in `.env` (never commit it) when `AGENT_PROVIDER` is `mistral` (the default);
+the local Ollama configuration of the section below needs no API key. A Mistral model call also
+needs API pay-as-you-go active on the workspace. The database tools additionally need the
+variables of the section below (or `THREATCONTEXT_DB_DSN`).
 
-## Model endpoint: Mistral cloud, or a self-hosted model
+## Model endpoint: Mistral cloud, or a local Ollama instance
 
-The model calls are made by the SDK's built-in completion provider, not by this code: no URL
-lives in the repo. The agent (`main.py`) only names the provider and the model; the endpoint
-itself comes from the environment. Two variables select them:
+The model calls are made by the SDK's built-in completion providers, not by this code: no URL
+lives in the repo. `AGENT_PROVIDER` and `AGENT_MODEL` select them, and the variables to set
+depend on which backend you want:
 
-- `AGENT_MODEL` (default `magistral-medium-latest`)
-- `AGENT_PROVIDER` (default `mistral`; also `openai` or `anthropic`)
+| Variable | Mistral cloud (`mistral`, default) | Local Ollama (`ollama`) |
+| --- | --- | --- |
+| `AGENT_PROVIDER` | `mistral` (or unset) | `ollama` |
+| `AGENT_MODEL` | `magistral-medium-latest` (default) | the model Ollama serves, e.g. `threatcontext-analyst` |
+| `MISTRAL_API_KEY` | required (pay-as-you-go on the workspace) | unused |
+| `OLLAMA_BASE_URL` | unused | optional, default `http://llm_tier:11434` |
+| `AGENT_COMPLETION_TIMEOUT` | unused (SDK default) | optional, per-call timeout in seconds, default `300` |
 
-Three configurations:
+Two configurations:
 
-1. **Mistral AI cloud (default).** `MISTRAL_API_KEY` only; the SDK calls
-   `https://api.mistral.ai`.
-2. **Another Mistral-compatible endpoint** (regional endpoint such as
-   `https://api.eu.mistral.ai`, a dedicated endpoint, a self-hosted Mistral platform):
-   keep `AGENT_PROVIDER=mistral` and set `MISTRAL_API_URL` to the API root (no `/v1`),
-   plus the matching `MISTRAL_API_KEY`.
-3. **Self-hosted Mistral model behind an OpenAI-compatible API** (vLLM, TGI, llama.cpp
-   server, Ollama's `/v1` endpoint): set `AGENT_PROVIDER=openai`, `AGENT_MODEL` to the
-   served model name, and the OpenAI client variables the provider reads:
-   `OPENAI_BASE_URL` (for example `http://llm_tier:8000/v1`) and `OPENAI_API_KEY`
-   (a placeholder value when the server has no auth).
+1. **Mistral AI cloud (default).** `AGENT_PROVIDER=mistral` (or unset) with `MISTRAL_API_KEY`;
+   the SDK calls `https://api.mistral.ai`.
+2. **Local Ollama instance** (the ThreatContext-llm tier): `AGENT_PROVIDER=ollama`,
+   `AGENT_MODEL` set to the model your Ollama serves, and `OLLAMA_BASE_URL` only if it is not
+   reachable at `http://llm_tier:11434`. No API key is needed.
+
+Technical note: the `ollama` backend is wired through
+`Agent(completion=OllamaCompletionConfig(...))`, not through the bare `provider="ollama"` string.
+The string form compiles to the SDK's stock Ollama config (`http://localhost:11434`) and reads no
+environment variable for the base URL; the explicit config carries `base_url` end to end. It also
+sets `think=False` (the qwen3 reasoning block is skipped, as the PHP tier did) and a generous
+per-call timeout (`AGENT_COMPLETION_TIMEOUT`, default 300 s).
 
 `GET /health` answers with the active `model` and `provider`, so a wrong endpoint fails
 fast and visibly.
 
-**Quality caveat for configuration 3:** the agent relies on tool calling and on the strict
+**Quality caveat for configuration 2:** the agent relies on tool calling and on the strict
 structured-output contract (`IoCReport`). A small local model (7-8B) often fails the schema
 (`InvalidOutput`, mapped to 502) or chooses poor samples; expect pertinence well below
 `magistral-medium-latest`. Test with a full inline request first, then through the pipeline,
@@ -113,13 +120,10 @@ Add to the ThreatContext `docker-compose.yaml`:
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       # LOG_LEVEL: "DEBUG"                      # adds the model's reasoning blocks
-      # --- self-hosted model (OpenAI-compatible API), alternative to MISTRAL_API_KEY:
-      # AGENT_PROVIDER: "openai"
-      # AGENT_MODEL: "mistral-7b-instruct"
-      # OPENAI_BASE_URL: "http://llm_tier:8000/v1"
-      # OPENAI_API_KEY: "local-no-auth"
-      # --- other Mistral-compatible endpoint (regional / dedicated / self-hosted platform):
-      # MISTRAL_API_URL: "https://api.eu.mistral.ai"
+      # --- local Ollama instance (ThreatContext-llm tier), alternative to MISTRAL_API_KEY:
+      # AGENT_PROVIDER: "ollama"
+      # AGENT_MODEL: "threatcontext-analyst"
+      # OLLAMA_BASE_URL: "http://llm_tier:11434"   # default, set only if different
     ports:
       - "8091:8091"
     networks:
