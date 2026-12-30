@@ -11,8 +11,11 @@ from threatcontext.tracing import TurnTraceLog, clip
 @pytest.fixture
 def trace(caplog):
     hook = TurnTraceLog()
-    caplog.at_level(logging.INFO, logger="threatcontext.tracing")
-    return hook, caplog
+    logger = logging.getLogger("threatcontext.tracing")
+    logger.setLevel(logging.INFO)  # at_level does not apply it reliably under pytest 9
+    caplog.at_level(logging.INFO, logger="threatcontext.tracing")  # handler level + capture window
+    yield hook, caplog
+    logger.setLevel(logging.NOTSET)
 
 
 async def test_hook_logs_a_tool_call(trace):
