@@ -14,56 +14,25 @@ INSTRUCTIONS_PATH = Path(__file__).parent / "threatcontext" / "instructions.md"
 
 DB_TOOLS = [get_cve, get_exploit, list_platforms, list_samples, get_sample]
 
-# The model and its endpoint are configuration, not code.
-#
-# AGENT_PROVIDER selects the backend, AGENT_MODEL the model on it:
-#   mistral (default) -> Mistral cloud API (MISTRAL_API_KEY)
-#   ollama            -> local Ollama API (OLLAMA_BASE_URL, default
-#                        http://llm_tier:11434; no API key)
-#
-# Why the ollama backend passes a completion config: the SDK's
-# provider= string compiles to the provider's stock config only
-# (Ollama -> http://localhost:11434) and reads no environment variable
-# for the base URL. Agent(completion=...) replaces provider= (the two
-# arguments are mutually exclusive) and carries base_url end to end.
-# The SDK's Ollama provider speaks the native Ollama wire format and
-# declares structured-output support, so the IoCReport contract holds.
-# See the README's "Model endpoint" section for the two configurations.
+# The model is configuration, not code. AGENT_MODEL names the model on
+# the Mistral cloud API (https://api.mistral.ai, MISTRAL_API_KEY).
+# The provider is fixed: this agent runs on the Mistral cloud API only.
+# A local-model variant (Ollama instances) is a separate project:
+# Ollama-ThreatContext.
+# See the README's "Model endpoint" section.
 DEFAULT_MODEL = "magistral-medium-latest"
-DEFAULT_PROVIDER = "mistral"
-OLLAMA_BASE_URL_DEFAULT = "http://llm_tier:11434"
-COMPLETION_TIMEOUT_DEFAULT = 300.0  # s; one model call inside a slow turn
+PROVIDER = "mistral"
 
 MODEL = os.environ.get("AGENT_MODEL") or DEFAULT_MODEL
-PROVIDER = os.environ.get("AGENT_PROVIDER") or DEFAULT_PROVIDER
-if PROVIDER not in ("mistral", "ollama"):
-    raise SystemExit(
-        "AGENT_PROVIDER must be 'mistral' or 'ollama'. Use 'ollama' for "
-        "the local ThreatContext-llm tier (OLLAMA_BASE_URL, default "
-        "http://llm_tier:11434). See the README's 'Model endpoint' section."
-    )
-
-backend: dict = {"provider": PROVIDER}
-if PROVIDER == "ollama":
-    from mistralai.vibe.harness.runtime.completion.providers.ollama import OllamaCompletionConfig
-
-    backend = {
-        "completion": OllamaCompletionConfig(
-            model=MODEL,
-            base_url=os.environ.get("OLLAMA_BASE_URL") or OLLAMA_BASE_URL_DEFAULT,
-            timeout=float(os.environ.get("AGENT_COMPLETION_TIMEOUT") or COMPLETION_TIMEOUT_DEFAULT),
-            think=False,  # qwen3: skip the reasoning block, like the PHP tier did
-        )
-    }
 
 agent = agents.Agent(
     model=MODEL,
+    provider=PROVIDER,
     name="threatcontext-ioc-agent",
     instructions=INSTRUCTIONS_PATH.read_text(encoding="utf-8"),
     tools=DB_TOOLS,
     hooks=[TurnTraceLog()],
     output_type=IoCReport,
-    **backend,
 )
 
 

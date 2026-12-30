@@ -107,25 +107,26 @@ def test_agent_has_database_tools() -> None:
         assert name in tools_repr, (name, tools_repr)
 
 
-def test_model_and_provider_from_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_model_from_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("AGENT_MODEL", "mistral-small-latest")
-    monkeypatch.setenv("AGENT_PROVIDER", "openai")
     try:
         reloaded = importlib.reload(main_module)
         assert reloaded.MODEL == "mistral-small-latest"
-        assert reloaded.PROVIDER == "openai"
+        assert reloaded.PROVIDER == "mistral"
         assert reloaded.agent.model == "mistral-small-latest"
     finally:
         monkeypatch.delenv("AGENT_MODEL", raising=False)
-        monkeypatch.delenv("AGENT_PROVIDER", raising=False)
         importlib.reload(main_module)
 
 
-def test_invalid_provider_fails_fast(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("AGENT_PROVIDER", "banana")
+def test_provider_is_fixed_mistral(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The provider is not configurable: this agent runs on the Mistral
+    # cloud API only (a local Ollama variant is a separate project).
+    # AGENT_PROVIDER is not read anymore, whatever it holds.
+    monkeypatch.setenv("AGENT_PROVIDER", "ollama")
     try:
-        with pytest.raises(SystemExit):
-            importlib.reload(main_module)
+        reloaded = importlib.reload(main_module)
+        assert reloaded.PROVIDER == "mistral"
     finally:
         monkeypatch.delenv("AGENT_PROVIDER", raising=False)
         importlib.reload(main_module)

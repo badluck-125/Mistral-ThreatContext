@@ -22,11 +22,14 @@ log samples, and answers with exactly:
 [`threatcontext/instructions.md`](threatcontext/instructions.md): the answer is validated against
 that schema before it reaches the caller.
 
+This project runs on the **Mistral cloud API only**. An agent served by a local
+Ollama instance is a separate project: `Ollama-ThreatContext`.
+
 ## Project layout
 
 | Path | Role |
 | --- | --- |
-| `main.py` | The `agent` (env-configurable model/provider, DB tools, trace hook, structured output) and a CLI runner |
+| `main.py` | The `agent` (Mistral cloud model via `AGENT_MODEL`, DB tools, trace hook, structured output) and a CLI runner |
 | `threatcontext/instructions.md` | The ThreatContext system prompt, including the tool workflow |
 | `threatcontext/models.py` | `IoCReport`/`IoC` Pydantic models enforcing the answer contract |
 | `threatcontext/db.py` | Read-only tools over the ThreatContext database (psycopg) |
@@ -56,48 +59,23 @@ uv run --env-file .env python main.py prompt.json    # one request, JSON on stdo
 uv run --env-file .env agents chat                   # chat with the agent
 ```
 
-Set `MISTRAL_API_KEY` in `.env` (never commit it) when `AGENT_PROVIDER` is `mistral` (the default);
-the local Ollama configuration of the section below needs no API key. A Mistral model call also
-needs API pay-as-you-go active on the workspace. The database tools additionally need the
-variables of the section below (or `THREATCONTEXT_DB_DSN`).
+Set `MISTRAL_API_KEY` in `.env` (never commit it). A model call also needs API pay-as-you-go
+active on the workspace. The database tools additionally need the variables of the section below
+(or `THREATCONTEXT_DB_DSN`).
 
-## Model endpoint: Mistral cloud, or a local Ollama instance
+## Model endpoint: Mistral cloud API
 
-The model calls are made by the SDK's built-in completion providers, not by this code: no URL
-lives in the repo. `AGENT_PROVIDER` and `AGENT_MODEL` select them, and the variables to set
-depend on which backend you want:
+The model calls are made by the SDK's built-in `mistral` completion provider, not by this
+code: no URL lives in the repo, the provider is fixed and the SDK calls `https://api.mistral.ai`.
+Two variables configure it:
 
-| Variable | Mistral cloud (`mistral`, default) | Local Ollama (`ollama`) |
-| --- | --- | --- |
-| `AGENT_PROVIDER` | `mistral` (or unset) | `ollama` |
-| `AGENT_MODEL` | `magistral-medium-latest` (default) | the model Ollama serves, e.g. `threatcontext-analyst` |
-| `MISTRAL_API_KEY` | required (pay-as-you-go on the workspace) | unused |
-| `OLLAMA_BASE_URL` | unused | optional, default `http://llm_tier:11434` |
-| `AGENT_COMPLETION_TIMEOUT` | unused (SDK default) | optional, per-call timeout in seconds, default `300` |
+| Variable | Role |
+| --- | --- |
+| `AGENT_MODEL` | the model on the Mistral cloud API, default `magistral-medium-latest` |
+| `MISTRAL_API_KEY` | required; API pay-as-you-go must be active on the workspace |
 
-Two configurations:
-
-1. **Mistral AI cloud (default).** `AGENT_PROVIDER=mistral` (or unset) with `MISTRAL_API_KEY`;
-   the SDK calls `https://api.mistral.ai`.
-2. **Local Ollama instance** (the ThreatContext-llm tier): `AGENT_PROVIDER=ollama`,
-   `AGENT_MODEL` set to the model your Ollama serves, and `OLLAMA_BASE_URL` only if it is not
-   reachable at `http://llm_tier:11434`. No API key is needed.
-
-Technical note: the `ollama` backend is wired through
-`Agent(completion=OllamaCompletionConfig(...))`, not through the bare `provider="ollama"` string.
-The string form compiles to the SDK's stock Ollama config (`http://localhost:11434`) and reads no
-environment variable for the base URL; the explicit config carries `base_url` end to end. It also
-sets `think=False` (the qwen3 reasoning block is skipped, as the PHP tier did) and a generous
-per-call timeout (`AGENT_COMPLETION_TIMEOUT`, default 300 s).
-
-`GET /health` answers with the active `model` and `provider`, so a wrong endpoint fails
+`GET /health` answers with the active `model` and `provider`, so a wrong configuration fails
 fast and visibly.
-
-**Quality caveat for configuration 2:** the agent relies on tool calling and on the strict
-structured-output contract (`IoCReport`). A small local model (7-8B) often fails the schema
-(`InvalidOutput`, mapped to 502) or chooses poor samples; expect pertinence well below
-`magistral-medium-latest`. Test with a full inline request first, then through the pipeline,
-and check `docker logs` for the tool calls it makes.
 
 ## Run it inside the ThreatContext stack
 
@@ -120,10 +98,6 @@ Add to the ThreatContext `docker-compose.yaml`:
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       # LOG_LEVEL: "DEBUG"                      # adds the model's reasoning blocks
-      # --- local Ollama instance (ThreatContext-llm tier), alternative to MISTRAL_API_KEY:
-      # AGENT_PROVIDER: "ollama"
-      # AGENT_MODEL: "threatcontext-analyst"
-      # OLLAMA_BASE_URL: "http://llm_tier:11434"   # default, set only if different
     ports:
       - "8091:8091"
     networks:
@@ -140,11 +114,11 @@ generous timeout (the example uses 120 s).
 
 ## Logging: watch the tool and model calls
 
-Every turn is traced, whichever backend ran it: one log line per model call (reply text,
-requested tool calls, token usage), one per tool call (arguments, duration, result digest or
-error), one at each turn boundary (request, final answer), plus the service's REQUEST and
-RESPONSE lines. The trace is written to stdout with Python logging, so inside the ThreatContext
-stack it lands in the container log:
+Every turn is traced, one log line per model call (reply text, requested tool calls, token
+usage), one per tool call (arguments, duration, result digest or error), one at each turn
+boundary (request, final answer), plus the service's REQUEST and RESPONSE lines. The trace is
+written to stdout with Python logging, so inside the ThreatContext stack it lands in the
+container log:
 
 ```bash
 docker logs -f ThreatContext-agent

@@ -14,9 +14,8 @@ Every turn is traced (threatcontext/tracing.py): model calls, tool calls,
 request and response, all to stdout, so `docker logs -f ThreatContext-agent`
 shows what the agent did. LOG_LEVEL sets the verbosity (default INFO).
 
-The model and its endpoint come from the environment (see main.py and the
-README's "Model endpoint" section): AGENT_MODEL, AGENT_PROVIDER, and the
-endpoint variables of the chosen provider.
+The model comes from the environment (see main.py and the README's
+"Model endpoint" section): AGENT_MODEL and MISTRAL_API_KEY.
 
 Run inside the ThreatContext Docker stack:
 
